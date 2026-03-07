@@ -1,0 +1,64 @@
+name: Auto-update sitemap & notify search engines
+
+on:
+  push:
+    branches: [master]
+    paths: ['**.html']
+
+jobs:
+  update-sitemap:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate sitemap.xml
+        run: |
+          DOMAIN="https://muryo-tool.com/icon"
+          SITEMAP="sitemap.xml"
+
+          echo '<?xml version="1.0" encoding="UTF-8"?>' > "$SITEMAP"
+          echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' >> "$SITEMAP"
+
+          LASTMOD=$(git log -1 --format="%cs" -- index.html 2>/dev/null || date +%Y-%m-%d)
+          echo "  <url><loc>${DOMAIN}/</loc><lastmod>${LASTMOD}</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>" >> "$SITEMAP"
+
+          for page in pages/*.html; do
+            if [ -f "$page" ]; then
+              PAGE_NAME=$(basename "$page")
+              LASTMOD=$(git log -1 --format="%cs" -- "$page" 2>/dev/null || date +%Y-%m-%d)
+              echo "  <url><loc>${DOMAIN}/pages/${PAGE_NAME}</loc><lastmod>${LASTMOD}</lastmod><changefreq>yearly</changefreq><priority>0.3</priority></url>" >> "$SITEMAP"
+            fi
+          done
+
+          echo "</urlset>" >> "$SITEMAP"
+
+      - name: Commit sitemap if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add sitemap.xml
+          if git diff --cached --quiet; then
+            echo "No sitemap changes"
+          else
+            git commit -m "Auto-update sitemap.xml [skip ci]"
+            git push
+          fi
+
+      - name: Notify search engines
+        run: |
+          curl -s "https://www.google.com/ping?sitemap=https://muryo-tool.com/icon/sitemap.xml" || true
+          CHANGED=$(git diff --name-only HEAD~1 HEAD -- '*.html' 2>/dev/null | head -20)
+          [ -z "$CHANGED" ] && exit 0
+          URLS=""
+          while IFS= read -r file; do
+            URL_PATH=$(echo "$file" | sed 's|/index\.html$|/|' | sed 's|\.html$||')
+            URLS="${URLS}\"https://muryo-tool.com/icon/${URL_PATH}\","
+          done <<< "$CHANGED"
+          URLS="${URLS%,}"
+          curl -s -X POST "https://api.indexnow.org/indexnow" \
+            -H "Content-Type: application/json" \
+            -d "{\"host\":\"muryo-tool.com\",\"key\":\"78a6a831d5a3427b8168789bff6745cd\",\"keyLocation\":\"https://muryo-tool.com/78a6a831d5a3427b8168789bff6745cd.txt\",\"urlList\":[${URLS}]}" || true
